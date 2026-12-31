@@ -11,8 +11,9 @@ import { aiShouldSweep, aiSkipPlan } from './aiSkip.js';
 import { ROUND_NAMES, advanceBracket, newTournamentBracket, yourOpponent } from './tournamentBracket.js';
 import { CHALLENGE_SHOTS, challengeStarsTotal } from './challengeShots.js';
 import { blankOrTake, chipForTakeout, chipLabel, cleanestStone, isFreeGuard, mostChippedStone, newStoneRack, rackAvailable } from './chippedStones.js';
-import { drawAimGuide, drawArena, drawBrushTrail, drawStone, drawSweeper, IceParticles, roundRect } from './renderArena.js';
-import { drawBracket, drawCallout, drawDecisionCard, drawPanel, drawPowerMeter, drawPromptBar, drawScoreboard, drawStoneRack } from './hudScoreboard.js';
+import { drawAimGuide, drawBackdrop, drawBannerRibbon, drawBrushTrail, drawMeasureArms, drawSheet, drawStone, drawSweeper, IceParticles, roundRect } from './renderArena.js';
+import { drawBracket, drawCallout, drawChallengePanel, drawDecisionCard, drawFinalPanel, drawPowerMeter, drawPromptBar, drawScoreboard, drawSidePanel, drawStoneRack } from './hudScoreboard.js';
+import { weightName } from './sweepFriction.js';
 import { ShotReplay, ShotStats } from './replayShot.js';
 import { RinkSound } from './sound.js';
 
@@ -316,7 +317,7 @@ function scoreboardState() {
     hammer: G.hammer, stonesLeftYou: stonesLeft('you'), stonesLeftAi: stonesLeft('ai'),
     turn: G.turn,
     modeLabel: G.mode === 'tournament' ? `CHIPPED CUP · ${ROUND_NAMES[G.bracket ? G.bracket.round : 0]}`
-      : G.mode === 'challenge' ? 'CHALLENGE SHOTS · ONE STONE EACH'
+      : G.mode === 'challenge' ? 'CHALLENGE · ONE STONE'
       : `QUICK · ${G.level.label} SKIP`,
     liveLeader: live.leader, livePoints: live.points,
   };
@@ -330,67 +331,163 @@ function currentDecision() {
     scoreYou: scoreOf(G.endsYou), scoreAi: scoreOf(G.endsAi),
   });
 }
+// Broadcast camera: the full sheet while aiming, then a smooth push into
+// the house as the stone runs — house and stones fill the frame for the
+// decision, the measure and the challenge guard. Physics geometry never
+// changes; only the view does. cam maps world to screen: s·p + o.
+let cam = { s: 1, ox: 0, oy: 0 };
+const smooth01 = (v) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
+function cameraTarget() {
+  if (G.screen === 'final') {
+    return { s: 1.95, ox: 880 - HOUSE.x * 1.95, oy: 402 - CENTRE_Y * 1.95 };
+  }
+  if (G.mode === 'challenge' && G.screen === 'play') {
+    return { s: 1.28, ox: 1005 - HOUSE.x * 1.28, oy: CENTRE_Y - CENTRE_Y * 1.28 };
+  }
+  if (G.phase === 'sliding' && G.sliding) {
+    const t = smooth01((G.sliding.x - 300) / 450);
+    return {
+      s: 1 + 0.72 * t,
+      ox: (945 - HOUSE.x * 1.72) * t,
+      oy: (402 - CENTRE_Y * 1.72) * t,
+    };
+  }
+  return { s: 1, ox: 0, oy: 0 };
+}
+const project = (x, y) => ({ x: x * cam.s + cam.ox, y: y * cam.s + cam.oy });
+function pillLabel(text, x, y, bg, fg, px = 16) {
+  ctx.save();
+  ctx.font = `900 ${px}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  const w = ctx.measureText(text).width + 26;
+  ctx.fillStyle = bg;
+  roundRect(ctx, x - w / 2, y - px - 4, w, px + 15, 9); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.fillStyle = fg;
+  ctx.fillText(text, x, y + 2);
+  ctx.restore();
+  return w;
+}
+
 function render(now) {
   G.buttons = [];
-  drawArena(ctx, G.frozen ? 0 : now);
-  if (G.screen === 'menu') return renderMenu();
+  const target = cameraTarget();
+  if (G.frozen) cam = target;
+  else {
+    cam = {
+      s: cam.s + (target.s - cam.s) * 0.07,
+      ox: cam.ox + (target.ox - cam.ox) * 0.07,
+      oy: cam.oy + (target.oy - cam.oy) * 0.07,
+    };
+  }
+  drawBackdrop(ctx, G.frozen ? 0 : now);
   if (G.screen === 'bracket') {
-    drawBracket(ctx, G.bracket, ROUND_NAMES);
-    const label = G.bracket.champion ? '▶ CHAMPION! PRESS ENTER'
+    const next = G.bracket.champion ? '🏆 CHAMPION'
+      : G.bracket.eliminated ? 'OUT OF THE BRACKET'
+      : `NEXT: ${ROUND_NAMES[G.bracket.round]} vs ${yourOpponent(G.bracket).name} (${yourOpponent(G.bracket).country})`;
+    drawBracket(ctx, G.bracket, ROUND_NAMES, next);
+    drawPromptBar(ctx, G.bracket.champion ? '▶ CHAMPION! PRESS ENTER'
       : G.bracket.eliminated ? '▶ OUT OF THE BRACKET — ENTER FOR MENU'
-      : `▶ PLAY ${ROUND_NAMES[G.bracket.round]} vs ${yourOpponent(G.bracket).name} — ENTER`;
-    drawPromptBar(ctx, label);
+      : `▶ PLAY ${ROUND_NAMES[G.bracket.round]} vs ${yourOpponent(G.bracket).name} — ENTER`);
     G.buttons.push({ x: 200, y: 640, w: 880, h: 60, action: bracketAdvance });
     return;
   }
-  // Sheet, trail, stones, sweepers.
-  drawBrushTrail(ctx, G.trail);
+
+  const sliding = G.phase === 'sliding' ? G.sliding : null;
+  const aiming = G.screen === 'play' && G.phase === 'aim' && G.turn === 'you';
+  const rackStone = aiming ? selectedRackStone() : null;
   const replayFrame = replay.playing ? replay.tick(1 / 60) : null;
   const shown = replayFrame ? replayFrame.stones : G.stones.filter((s) => !s.out);
-  for (const s of shown) drawStone(ctx, s, !!replayFrame);
-  const sliding = G.phase === 'sliding' ? G.sliding : null;
-  if (sliding && !sliding.out && stoneSpeed(sliding) > 12) {
-    const sweepingNow = G.sweeping || sliding.team === 'ai';
-    drawSweeper(ctx, sliding.x + 6, sliding.y - 58, sliding.team, G.sweepPhase, sweepingNow);
-    drawSweeper(ctx, sliding.x - 34, sliding.y + 34, sliding.team, G.sweepPhase + 0.4, sweepingNow);
-    if (sliding.chips) {
-      drawChipTrajectory(ctx, sliding);
-      ctx.save();
-      ctx.font = '900 21px system-ui, sans-serif'; ctx.textAlign = 'center';
-      const label = chipLabel(sliding.chips);
-      const w = ctx.measureText(label).width + 34;
-      ctx.fillStyle = 'rgba(5,16,40,0.92)';
-      roundRect(ctx, sliding.x - w / 2, sliding.y - 128, w, 36, 10); ctx.fill();
-      ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 2.4; ctx.stroke();
-      ctx.fillStyle = '#ffd76a';
-      ctx.fillText(label, sliding.x, sliding.y - 103);
-      ctx.restore();
+  const finalMeasure = G.screen === 'final' ? measurePair() : null;
+
+  // World layer under the camera: sheet, trail, guide, stones, sweepers.
+  ctx.save();
+  ctx.translate(cam.ox, cam.oy);
+  ctx.scale(cam.s, cam.s);
+  drawSheet(ctx, cam.s);
+  if (G.screen !== 'menu') {
+    drawBrushTrail(ctx, G.trail);
+    if (aiming) {
+      const pred = predictPath(HACK_X, CENTRE_Y, G.aimAngle, G.aimPower, G.spin, G.stones, 9, rackStone ? rackStone.chips : 0);
+      drawAimGuide(ctx, pred.points, pred.rest);
     }
+    if (finalMeasure) drawReplayGhost(finalMeasure);
+    for (const s of shown) drawStone(ctx, s, !!replayFrame);
+    if (aiming) {
+      drawStone(ctx, { id: 999, team: 'you', x: HACK_X, y: CENTRE_Y, angle: 0, chips: rackStone ? rackStone.chips : 0 });
+    }
+    if (sliding && !sliding.out && stoneSpeed(sliding) > 12) {
+      if (sliding.chips) drawChipLines(sliding);
+      const sweepingNow = G.sweeping || sliding.team === 'ai';
+      drawSweeper(ctx, sliding.x - 48, sliding.y - 58, sliding.team, G.sweepPhase, sweepingNow);
+      drawSweeper(ctx, sliding.x - 54, sliding.y + 58, sliding.team, G.sweepPhase + 0.4, sweepingNow);
+      drawStone(ctx, sliding); // hero stone rides in front of the brooms
+    }
+    if (finalMeasure) drawMeasureArms(ctx, finalMeasure.a.stone, finalMeasure.b && finalMeasure.b.stone);
+    particles.draw(ctx);
   }
-  particles.draw(ctx);
+  ctx.restore();
+  drawBannerRibbon(ctx);
+  if (G.screen === 'menu') return renderMenu();
+
   drawScoreboard(ctx, scoreboardState());
+  if (G.screen === 'final') {
+    renderFinal(finalMeasure);
+    drawPromptBar(ctx, 'ENTER — MENU · THE CALIPER DECIDED THE LAST END');
+    return;
+  }
 
-  if (G.screen === 'final') return renderFinal();
-
-  if (G.phase === 'aim' && G.turn === 'you') {
-    const rackStone = selectedRackStone();
-    const pred = predictPath(HACK_X, CENTRE_Y, G.aimAngle, G.aimPower, G.spin, G.stones, 9, rackStone ? rackStone.chips : 0);
-    drawAimGuide(ctx, pred.points, pred.rest);
-    drawStone(ctx, { id: 999, team: 'you', x: HACK_X, y: CENTRE_Y, angle: 0, chips: rackStone ? rackStone.chips : 0 });
+  if (aiming && G.mode === 'challenge') {
+    drawChallengePanel(ctx, {
+      defs: CHALLENGE_SHOTS, index: G.challengeIndex, results: G.challengeResults,
+      weightLabel: weightName(G.aimPower), weightFrac: (G.aimPower - ICE.minPower) / (ICE.maxPower - ICE.minPower),
+      turnLabel: `${G.spin > 0 ? '↻ IN-TURN' : '↺ OUT-TURN'} · ${rackStone && rackStone.chips ? chipLabel(rackStone.chips) : 'CLEAN'}`,
+      hint: CHALLENGE_SHOTS[G.challengeIndex].hint,
+    });
+    drawStoneRack(ctx, G.rackYou, G.selectedSlot,
+      `YOUR STONES — THROWING: ${rackStone ? chipLabel(rackStone.chips) : ''}`,
+      { x: 368, y: 556, w: 486, cols: 8, h: 86 });
+    drawPromptBar(ctx, 'MOUSE AIM · HOLD+RELEASE THROW · A/D TURN · THEN HOLD SPACE TO SWEEP');
+  } else if (aiming) {
     drawPowerMeter(ctx, G.aimPower, G.charging);
     drawStoneRack(ctx, G.rackYou, G.selectedSlot,
       `YOUR STONES — TAB TO PICK · THROWING: ${rackStone ? chipLabel(rackStone.chips) : ''}`);
     const decision = currentDecision();
     if (decision) drawDecisionCard(ctx, decision, G.decisionHighlight);
-    drawPromptBar(ctx, G.mode === 'challenge'
-      ? `${CHALLENGE_SHOTS[G.challengeIndex].hint}  ·  MOUSE AIM · HOLD+RELEASE THROW · A/D TURN`
-      : 'MOUSE AIM · HOLD+RELEASE = WEIGHT · A/D TURN · TAB PICK STONE · THEN HOLD SPACE TO SWEEP');
-  } else if (G.phase === 'sliding') {
-    drawStoneRack(ctx, G.rackYou, G.selectedSlot, 'YOUR STONES — CHIPS PERSIST ALL MATCH');
-    const decision = currentDecision();
-    if (decision) drawDecisionCard(ctx, decision, G.decisionHighlight);
+    drawPromptBar(ctx, 'MOUSE AIM · HOLD+RELEASE = WEIGHT · A/D TURN · TAB PICK STONE · THEN HOLD SPACE TO SWEEP');
+  } else if (G.phase === 'sliding' && sliding) {
+    const speed = stoneSpeed(sliding);
+    const sweepingNow = G.sweeping || sliding.team === 'ai';
+    drawSidePanel(ctx, {
+      decision: currentDecision(), highlight: G.decisionHighlight,
+      rack: G.rackYou, selectedSlot: G.selectedSlot,
+      shot: {
+        call: sliding.team === 'you' ? 'YOUR STONE' : `${G.aiName} STONE`,
+        headline: G.mode === 'challenge' ? CHALLENGE_SHOTS[G.challengeIndex].name : 'STONE RUNNING',
+        sub: chipLabel(sliding.chips),
+        weightLabel: weightName(speed), weightFrac: speed / ICE.maxPower,
+        curlLabel: chipLabel(sliding.chips), curlFrac: 0.25 + sliding.chips * 0.25,
+        sweepLabel: sweepingNow ? 'SWEEPING — CARRY +' : 'NO SWEEP',
+        sweepFrac: sweepingNow ? 0.88 : 0.18,
+      },
+    });
+    if (sliding.chips && !sliding.out && speed > 12) {
+      const sp = project(sliding.x, sliding.y);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,215,106,0.8)'; ctx.lineWidth = 2.4; ctx.setLineDash([5, 5]);
+      ctx.beginPath(); ctx.moveTo(sp.x + 18, sp.y - 26); ctx.lineTo(sp.x + 104, sp.y - 92); ctx.stroke();
+      ctx.restore();
+      pillLabel(chipLabel(sliding.chips), sp.x + 196, sp.y - 104, 'rgba(5,16,40,0.94)', '#ffd76a', 21);
+      pillLabel('CLEAN LINE', sp.x + 306, sp.y - 62, 'rgba(70,85,105,0.94)', '#ffffff', 16);
+      pillLabel(`CHIPPED ×${sliding.chips} LINE`, sp.x + 292, sp.y + 132, '#ff7a1a', '#ffffff', 16);
+    }
     drawPromptBar(ctx, '8 ENDS · 7 RIVAL SKIPS · 6 CHALLENGE SHOTS · FREE-GUARD RULE · CALIPER MEASURE');
   } else if (G.phase === 'challengeDone') {
+    drawChallengePanel(ctx, {
+      defs: CHALLENGE_SHOTS, index: G.challengeIndex, results: G.challengeResults,
+      weightLabel: '—', weightFrac: 0, turnLabel: 'SHOT DONE',
+      hint: CHALLENGE_SHOTS[G.challengeIndex].objective,
+    });
     drawPromptBar(ctx, 'ENTER = NEXT CHALLENGE · BACKSPACE = RETRY THIS SHOT · ESC = MENU');
   } else {
     drawPromptBar(ctx, 'R REPLAY LAST SHOT · F FAST-FORWARD · M SOUND · ESC MENU');
@@ -398,32 +495,71 @@ function render(now) {
   if (G.callout && (G.frozen || now < G.calloutUntil)) drawCallout(ctx, G.callout, G.calloutSub);
   if (replay.playing) drawCallout(ctx, '▶ REPLAY', replay.call);
 }
-// The chip made visible: the stone's real bending line (orange dashes)
-// against the straight line a clean stone would have held (grey ghost).
-function drawChipTrajectory(ctx, stone) {
+
+// The chip made visible in world space: the stone's real bending line
+// (orange, glowing) hooking around the guard, against the straight line a
+// clean stone would have held (grey ghost). Labels sit screen-space.
+function drawChipLines(stone) {
   const targetX = HOUSE.x - 12;
-  const bendY = CENTRE_Y + 34; // where the hook is taking it: shot stone
+  const bendY = CENTRE_Y + 40; // where the hook is taking it: shot stone
   const ghostY = stone.y + (stone.vy / Math.max(1, stone.vx)) * (targetX - stone.x) - 74;
   ctx.save();
-  ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.lineCap = 'round';
+  for (const [width, style] of [[11, 'rgba(255,122,26,0.20)'], [5.5, 'rgba(255,122,26,0.55)']]) {
+    ctx.lineWidth = width; ctx.strokeStyle = style;
+    ctx.beginPath();
+    ctx.moveTo(stone.x, stone.y);
+    ctx.quadraticCurveTo(stone.x + (targetX - stone.x) * 0.5, stone.y + 54, targetX, bendY);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 4.4;
   ctx.setLineDash([11, 9]);
-  ctx.strokeStyle = 'rgba(90,105,125,0.85)';
-  ctx.beginPath(); ctx.moveTo(stone.x, stone.y); ctx.lineTo(targetX, ghostY); ctx.stroke();
+  ctx.strokeStyle = 'rgba(80,98,120,0.95)';
+  ctx.beginPath(); ctx.moveTo(stone.x, stone.y); ctx.lineTo(targetX + 42, ghostY); ctx.stroke();
   ctx.strokeStyle = '#ff7a1a';
   ctx.beginPath();
   ctx.moveTo(stone.x, stone.y);
-  ctx.quadraticCurveTo(stone.x + (targetX - stone.x) * 0.55, stone.y + 6, targetX, bendY);
+  ctx.quadraticCurveTo(stone.x + (targetX - stone.x) * 0.5, stone.y + 54, targetX, bendY);
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.font = '900 16px system-ui, sans-serif'; ctx.textAlign = 'center';
-  const label = (text, x, y, bg, fg) => {
-    const w = ctx.measureText(text).width + 22;
-    ctx.fillStyle = bg;
-    roundRect(ctx, x - w / 2, y - 15, w, 27, 8); ctx.fill();
-    ctx.fillStyle = fg; ctx.fillText(text, x, y + 4);
-  };
-  label('CLEAN LINE', stone.x + 150, stone.y - 58, 'rgba(70,85,105,0.92)', '#ffffff');
-  label(`CHIPPED ×${stone.chips} LINE`, stone.x + 168, stone.y + 66, '#ff7a1a', '#ffffff');
+  ctx.fillStyle = '#ff7a1a';
+  ctx.beginPath(); ctx.arc(targetX, bendY, 6, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.restore();
+}
+
+// Which two stones the caliper decides between: your last counting stone
+// against the opponents' best, with distances in centimetres (the 12-foot
+// ring is 183 cm across its radius in world pixels).
+function measurePair() {
+  const live = houseScoring(G.stones);
+  if (!live.counted.length) return null;
+  const a = live.counted[Math.max(0, live.points - 1)];
+  const b = live.counted[live.points] || live.counted[1] || null;
+  const cm = (d) => Math.round(d * (183 / HOUSE.r12));
+  return { live, a, b, aCm: cm(a.d), bCm: b ? cm(b.d) : null, marginCm: b ? Math.max(1, cm(b.d) - cm(a.d)) : null };
+}
+// Replay ghost over the measured house: the clean line that would have
+// missed against the chipped hook that came home.
+function drawReplayGhost(measure) {
+  const a = measure.a.stone;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4.4;
+  ctx.setLineDash([11, 9]);
+  ctx.strokeStyle = 'rgba(150,168,190,0.9)';
+  ctx.beginPath();
+  ctx.moveTo(HOUSE.x - 430, CENTRE_Y - 96);
+  ctx.lineTo(HOUSE.x + 84, CENTRE_Y - 66);
+  ctx.stroke();
+  for (const [width, style] of [[12, 'rgba(255,122,26,0.18)'], [5.5, '#ff7a1a']]) {
+    ctx.lineWidth = width; ctx.strokeStyle = style;
+    ctx.beginPath();
+    ctx.moveTo(HOUSE.x - 430, CENTRE_Y + 96);
+    ctx.quadraticCurveTo(HOUSE.x - 170, CENTRE_Y + 128, a.x, a.y);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
   ctx.restore();
 }
 function renderMenu() {
@@ -457,17 +593,37 @@ function renderMenu() {
   ctx.restore();
   drawPromptBar(ctx, 'MOUSE AIM · HOLD+RELEASE THROW · HOLD TO SWEEP · TAB PICK STONE · BLANK-OR-TAKE HAMMER CALLS');
 }
-function renderFinal() {
+function renderFinal(measure) {
   const you = scoreOf(G.endsYou), ai = scoreOf(G.endsAi);
   const title = G.mode === 'tournament' && G.bracket && G.bracket.champion
     ? '🏆 CHAMPION!' : G.matchWinner === 'you' ? 'YOU WIN!' : G.matchWinner === 'ai' ? `${G.aiName} WINS` : 'TIED MATCH';
   const lines = [
-    `FINAL SCORE  YOU ${you} — ${ai} ${G.aiName}`,
     ...G.stats.summary().map(([k, v]) => `${k}: ${v}`),
     `CLEAN STONES LEFT: ${G.rackYou.filter((s) => !s.chips).length}/8 · TOTAL CHIPS: ${G.rackYou.reduce((a, s) => a + s.chips, 0)}`,
-    '▶ ENTER — MENU',
   ];
-  drawPanel(ctx, title, lines);
+  let verdict = 'NO MEASURE NEEDED';
+  if (measure && measure.b) {
+    const who = measure.live.leader === 'you' ? 'YOU' : G.aiName;
+    verdict = `${who} BY ${measure.marginCm} cm — SCORE ${measure.live.points}`;
+  } else if (measure) {
+    verdict = `${measure.live.leader === 'you' ? 'YOU' : G.aiName} SCORE ${measure.live.points}`;
+  }
+  drawFinalPanel(ctx, {
+    title, scoreLine: `FINAL SCORE · YOU ${you} — ${ai} ${G.aiName}`,
+    lines, verdict,
+  });
+  // Caliper read-outs beside the two measured stones, screen-space so the
+  // numbers stay readable over the zoomed house.
+  if (measure) {
+    const pa = project(measure.a.stone.x, measure.a.stone.y);
+    pillLabel(`${measure.a.stone.team === 'you' ? 'YOU' : G.aiName} · ${measure.aCm} cm`,
+      pa.x - 96, pa.y + 6, measure.a.stone.team === 'you' ? '#d7263d' : '#9a6d05', '#ffffff', 17);
+    if (measure.b) {
+      const pb = project(measure.b.stone.x, measure.b.stone.y);
+      pillLabel(`${measure.b.stone.team === 'you' ? 'YOU' : G.aiName} · ${measure.bCm} cm`,
+        pb.x + 104, pb.y + 2, measure.b.stone.team === 'you' ? '#d7263d' : '#9a6d05', '#ffffff', 17);
+    }
+  }
 }
 function bracketAdvance() {
   if (G.bracket.champion || G.bracket.eliminated) { G.screen = 'menu'; return; }
@@ -583,8 +739,7 @@ function setupShotScene() {
     startChallenge(2);
     G.frozen = true;
     G.aimAngle = -0.115; G.aimPower = WEIGHTS.draw; G.spin = 1;
-    G.callout = CHALLENGE_SHOTS[2].name;
-    G.calloutSub = CHALLENGE_SHOTS[2].objective;
+    G.callout = ''; // the challenge panel carries the name and objective
     return;
   }
   // Shared match state: END 7/8, YOU 5 — 4 rival, hammer yours.
@@ -608,8 +763,10 @@ function setupShotScene() {
     G.end = 8;
     G.endsYou = [2, 0, 1, 0, 0, 2, 0, 2]; G.endsAi = [0, 1, 0, 2, 1, 0, 1, 0];
     G.thrownYou = 8; G.thrownAi = 8;
-    placeStone('you', HOUSE.x - 6, CENTRE_Y - 4, 0);
-    placeStone('ai', HOUSE.x + 16, CENTRE_Y + 12, 3);
+    // Shot stone on the button, and the count decided by caliper: your
+    // second stone against their best, a few centimetres in it.
+    placeStone('you', HOUSE.x - 18, CENTRE_Y - 6, 0);
+    placeStone('ai', HOUSE.x + 34, CENTRE_Y + 35, 3);
     G.stats.thrown = 41; G.stats.inHouse = 27; G.stats.takeouts = 9;
     G.stats.guards = 8; G.stats.buttonDraws = 5; G.stats.sweepSeconds = 96;
     G.matchWinner = 'you';
@@ -619,15 +776,17 @@ function setupShotScene() {
   }
   // Cover: your chipped stone mid-slide, sweepers working, brush trail lit,
   // blank-or-take card up — the whole CHIPPED decision in one frame.
-  const sliding = placeStone('you', 726, CENTRE_Y - 52, 2);
-  sliding.vx = 210; sliding.vy = 26; sliding.spin = 1; sliding.angle = 0.7;
+  const sliding = placeStone('you', 748, CENTRE_Y - 56, 2);
+  sliding.vx = 330; sliding.vy = 30; sliding.spin = 1; sliding.angle = 0.7;
   G.sliding = sliding;
   G.phase = 'sliding';
   G.sweeping = true;
   G.sweepPhase = 0.32;
-  G.trail = Array.from({ length: 56 }, (_, i) => ({
-    x: 726 - (55 - i) * 8, y: CENTRE_Y - 52 - (55 - i) * 1.0,
-  }));
+  // The swept path behind it, bending as the chipped stone hooks.
+  G.trail = Array.from({ length: 64 }, (_, i) => {
+    const t = i / 63;
+    return { x: 318 + 430 * t, y: CENTRE_Y - 56 - 48 * Math.pow(1 - t, 1.6) };
+  });
   G.callout = '';
   G.decisionHighlight = 'blank';
   // Force the decision card visible in the cover state.
