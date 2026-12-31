@@ -6,6 +6,7 @@
 // the camera in main.js can zoom from the full sheet (aiming) into the
 // house (sliding, measuring) without changing any physics geometry.
 import { BACK_X, CENTRE_Y, HACK_X, HOG_FAR_X, HOG_NEAR_X, HOUSE, SHEET, STONE_R, TEAMS, VIEW, mulberry32 } from './config.js';
+import { drawBobBackdrop } from './bobArena.js';
 
 // Stones are drawn a touch larger than their collision radius so the
 // granite, handle and chip notches read at thumbnail size.
@@ -60,9 +61,12 @@ const pennants = [];
   }
 }
 
-// Screen-space arena surround: night gradient, aurora light ribbons,
-// floodlight glow, crowd banks top and bottom, a pennant string.
-export function drawBackdrop(ctx, time = 0) {
+// Screen-space arena surround: the Bob-rendered 3D rink plate for the
+// scene (tiered stands, seated crowd figures, LED ribbons) when loaded;
+// otherwise the procedural fallback — night gradient, aurora ribbons,
+// floodlight glow, crowd banks and a pennant string.
+export function drawBackdrop(ctx, time = 0, scene = 'cover') {
+  if (drawBobBackdrop(ctx, scene)) return;
   const bg = ctx.createLinearGradient(0, 0, 0, VIEW.height);
   bg.addColorStop(0, '#071633'); bg.addColorStop(0.5, '#0c2856'); bg.addColorStop(1, '#050f28');
   ctx.fillStyle = bg;

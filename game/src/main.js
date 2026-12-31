@@ -12,6 +12,7 @@ import { ROUND_NAMES, advanceBracket, newTournamentBracket, yourOpponent } from 
 import { CHALLENGE_SHOTS, challengeStarsTotal } from './challengeShots.js';
 import { blankOrTake, chipForTakeout, chipLabel, cleanestStone, isFreeGuard, mostChippedStone, newStoneRack, rackAvailable } from './chippedStones.js';
 import { drawAimGuide, drawBackdrop, drawBannerRibbon, drawBrushTrail, drawMeasureArms, drawSheet, drawStone, drawSweeper, IceParticles, roundRect } from './renderArena.js';
+import { bobSceneFor } from './bobArena.js';
 import { drawBracket, drawCallout, drawChallengePanel, drawDecisionCard, drawFinalPanel, drawPowerMeter, drawPromptBar, drawScoreboard, drawSidePanel, drawStoneRack } from './hudScoreboard.js';
 import { weightName } from './sweepFriction.js';
 import { ShotReplay, ShotStats } from './replayShot.js';
@@ -380,7 +381,7 @@ function render(now) {
       oy: cam.oy + (target.oy - cam.oy) * 0.07,
     };
   }
-  drawBackdrop(ctx, G.frozen ? 0 : now);
+  drawBackdrop(ctx, G.frozen ? 0 : now, bobSceneFor(G.screen, G.mode));
   if (G.screen === 'bracket') {
     const next = G.bracket.champion ? '🏆 CHAMPION'
       : G.bracket.eliminated ? 'OUT OF THE BRACKET'
