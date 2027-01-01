@@ -17,7 +17,11 @@ world) read the house and manage their own racks; an 8-skip championship
 bracket pits you against 7 named rival skips; six challenge shots
 (button draw, the double, the freeze, hammer for the win…) are judged in
 stars. Sweeping visibly carries and straightens the stone, every delivery
-can be replayed, and accuracy stats track your match.
+can be replayed, and accuracy stats track your match. The broadcast view
+stages the Bob-rendered 3D arena (tiered stands, crowd figures) with the
+house filling the frame, a house-zoom inset plotting every stone at its
+true position beside the skip's blank-or-take call, and a shot-call strip
+(guard / draw / take-out / peel / sweep) lighting the live call.
 
 Controls: mouse aims, hold + release sets the weight, A/D picks the turn,
 hold space/mouse to sweep, Tab picks which stone from your rack to throw,
@@ -28,7 +32,7 @@ R replays the last shot.
 
 ```sh
 node serve.ts        # then open http://localhost:8080
-node verify.mjs      # physics + scoring + chip-mechanic checks (27 tests)
+node verify.mjs      # physics + scoring + chip-mechanic checks (31 tests)
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts   # build the dossier
 ```
 

@@ -12,7 +12,9 @@ import { ROUND_NAMES, advanceBracket, newTournamentBracket, yourOpponent } from 
 import { CHALLENGE_SHOTS, challengeStarsTotal } from './challengeShots.js';
 import { blankOrTake, chipForTakeout, chipLabel, cleanestStone, isFreeGuard, mostChippedStone, newStoneRack, rackAvailable } from './chippedStones.js';
 import { drawAimGuide, drawBackdrop, drawBannerRibbon, drawBrushTrail, drawMeasureArms, drawSheet, drawStone, drawSweeper, IceParticles, roundRect } from './renderArena.js';
-import { bobSceneFor } from './bobArena.js';
+import { bobPlateLoaded, bobSceneFor } from './bobArena.js';
+import { drawHouseZoomInset } from './houseZoomInset.js';
+import { activeShotCall, drawShotCallStrip } from './shotCallStrip.js';
 import { drawBracket, drawCallout, drawChallengePanel, drawDecisionCard, drawFinalPanel, drawPowerMeter, drawPromptBar, drawScoreboard, drawSidePanel, drawStoneRack } from './hudScoreboard.js';
 import { weightName } from './sweepFriction.js';
 import { ShotReplay, ShotStats } from './replayShot.js';
@@ -381,12 +383,23 @@ function render(now) {
       oy: cam.oy + (target.oy - cam.oy) * 0.07,
     };
   }
-  drawBackdrop(ctx, G.frozen ? 0 : now, bobSceneFor(G.screen, G.mode));
+  const scene = bobSceneFor(G.screen, G.mode);
+  drawBackdrop(ctx, G.frozen ? 0 : now, scene);
+  // Broadcast view: when the Bob arena plate is loaded, the sliding,
+  // challenge, final and menu frames are staged on the plate — house
+  // filling the frame, live HUD panels, a house-zoom inset plotting the
+  // true stone positions and the shot-call strip along the foot. The
+  // aiming view of a quick match stays top-down, where the predicted
+  // curl line is read against the full sheet.
+  const broadcast = bobPlateLoaded(scene) && (
+    G.screen === 'menu' || G.screen === 'final' || G.phase === 'sliding'
+    || (G.mode === 'challenge' && G.screen === 'play'));
   if (G.screen === 'bracket') {
     const next = G.bracket.champion ? '🏆 CHAMPION'
       : G.bracket.eliminated ? 'OUT OF THE BRACKET'
       : `NEXT: ${ROUND_NAMES[G.bracket.round]} vs ${yourOpponent(G.bracket).name} (${yourOpponent(G.bracket).country})`;
     drawBracket(ctx, G.bracket, ROUND_NAMES, next);
+    drawBannerRibbon(ctx);
     drawPromptBar(ctx, G.bracket.champion ? '▶ CHAMPION! PRESS ENTER'
       : G.bracket.eliminated ? '▶ OUT OF THE BRACKET — ENTER FOR MENU'
       : `▶ PLAY ${ROUND_NAMES[G.bracket.round]} vs ${yourOpponent(G.bracket).name} — ENTER`);
@@ -402,6 +415,9 @@ function render(now) {
   const finalMeasure = G.screen === 'final' ? measurePair() : null;
 
   // World layer under the camera: sheet, trail, guide, stones, sweepers.
+  // Skipped in broadcast view, where the plate carries the arena and the
+  // inset carries the true geometry.
+  if (!broadcast) {
   ctx.save();
   ctx.translate(cam.ox, cam.oy);
   ctx.scale(cam.s, cam.s);
@@ -428,12 +444,16 @@ function render(now) {
     particles.draw(ctx);
   }
   ctx.restore();
+  }
+  if (broadcast && sliding && !sliding.out && stoneSpeed(sliding) > 12) {
+    drawBroadcastStone(sliding);
+  }
   drawBannerRibbon(ctx);
   if (G.screen === 'menu') return renderMenu();
 
   drawScoreboard(ctx, scoreboardState());
   if (G.screen === 'final') {
-    renderFinal(finalMeasure);
+    renderFinal(finalMeasure, broadcast, shown);
     drawPromptBar(ctx, 'ENTER — MENU · THE CALIPER DECIDED THE LAST END');
     return;
   }
@@ -445,9 +465,22 @@ function render(now) {
       turnLabel: `${G.spin > 0 ? '↻ IN-TURN' : '↺ OUT-TURN'} · ${rackStone && rackStone.chips ? chipLabel(rackStone.chips) : 'CLEAN'}`,
       hint: CHALLENGE_SHOTS[G.challengeIndex].hint,
     });
-    drawStoneRack(ctx, G.rackYou, G.selectedSlot,
-      `YOUR STONES — THROWING: ${rackStone ? chipLabel(rackStone.chips) : ''}`,
-      { x: 368, y: 556, w: 486, cols: 8, h: 86 });
+    if (!broadcast) {
+      drawStoneRack(ctx, G.rackYou, G.selectedSlot,
+        `YOUR STONES — THROWING: ${rackStone ? chipLabel(rackStone.chips) : ''}`,
+        { x: 368, y: 512, w: 470, cols: 8, h: 82 });
+    }
+    if (broadcast) {
+      const pred = predictPath(HACK_X, CENTRE_Y, G.aimAngle, G.aimPower, G.spin, G.stones, 9, rackStone ? rackStone.chips : 0);
+      drawHouseZoomInset(ctx, shown, { x: 1002, y: 380, w: 260, h: 224 },
+        { sub: `SHOT ${G.challengeIndex + 1} / 6`, aimPoints: pred.points });
+      pillLabel('CLEAN LINE — TRUE CURL', 830, 152, 'rgba(5,16,40,0.94)', '#ffd76a', 19);
+      pillLabel('CHIPPED LINE HOOKS +18%', 828, 560, 'rgba(5,16,40,0.94)', '#ffd76a', 19);
+      drawShotCallStrip(ctx, {
+        x: 18, y: 612, w: VIEW.width - 36, h: 36,
+        active: activeShotCall({ phase: G.phase, power: G.aimPower }),
+      });
+    }
     drawPromptBar(ctx, 'MOUSE AIM · HOLD+RELEASE THROW · A/D TURN · THEN HOLD SPACE TO SWEEP');
   } else if (aiming) {
     drawPowerMeter(ctx, G.aimPower, G.charging);
@@ -472,7 +505,7 @@ function render(now) {
         sweepFrac: sweepingNow ? 0.88 : 0.18,
       },
     });
-    if (sliding.chips && !sliding.out && speed > 12) {
+    if (sliding.chips && !sliding.out && speed > 12 && !broadcast) {
       const sp = project(sliding.x, sliding.y);
       ctx.save();
       ctx.strokeStyle = 'rgba(255,215,106,0.8)'; ctx.lineWidth = 2.4; ctx.setLineDash([5, 5]);
@@ -482,6 +515,16 @@ function render(now) {
       pillLabel('CLEAN LINE', sp.x + 306, sp.y - 62, 'rgba(70,85,105,0.94)', '#ffffff', 16);
       pillLabel(`CHIPPED ×${sliding.chips} LINE`, sp.x + 292, sp.y + 132, '#ff7a1a', '#ffffff', 16);
     }
+    if (broadcast) {
+      const live = houseScoring(G.stones);
+      drawHouseZoomInset(ctx, shown, { x: 1002, y: 380, w: 260, h: 224 }, {
+        sub: live.leader ? `LYING ${live.leader === 'you' ? 'YOU' : G.aiName} +${live.points}` : 'HOUSE EMPTY',
+      });
+      drawShotCallStrip(ctx, {
+        x: 18, y: 612, w: VIEW.width - 36, h: 36,
+        active: activeShotCall({ phase: G.phase, sweeping: sweepingNow }),
+      });
+    }
     drawPromptBar(ctx, '8 ENDS · 7 RIVAL SKIPS · 6 CHALLENGE SHOTS · FREE-GUARD RULE · CALIPER MEASURE');
   } else if (G.phase === 'challengeDone') {
     drawChallengePanel(ctx, {
@@ -489,12 +532,78 @@ function render(now) {
       weightLabel: '—', weightFrac: 0, turnLabel: 'SHOT DONE',
       hint: CHALLENGE_SHOTS[G.challengeIndex].objective,
     });
+    if (broadcast) {
+      drawHouseZoomInset(ctx, shown, { x: 1002, y: 380, w: 260, h: 224 },
+        { sub: `SHOT ${G.challengeIndex + 1} / 6` });
+      drawShotCallStrip(ctx, { x: 18, y: 612, w: VIEW.width - 36, h: 36, active: '' });
+    }
     drawPromptBar(ctx, 'ENTER = NEXT CHALLENGE · BACKSPACE = RETRY THIS SHOT · ESC = MENU');
   } else {
     drawPromptBar(ctx, 'R REPLAY LAST SHOT · F FAST-FORWARD · M SOUND · ESC MENU');
   }
   if (G.callout && (G.frozen || now < G.calloutUntil)) drawCallout(ctx, G.callout, G.calloutSub);
   if (replay.playing) drawCallout(ctx, '▶ REPLAY', replay.call);
+}
+
+// The sliding stone in broadcast view: projected onto the arena plate's
+// ice lane as it runs at the house, sweepers working either side, the
+// orange chipped line hooking home against the grey clean-line ghost.
+// Position follows the stone's real progress down the sheet; the inset
+// beside it plots the exact physics coordinates.
+function drawBroadcastStone(stone) {
+  const t = clamp((stone.x - 420) / (HOUSE.x - 420), 0, 1);
+  const hx = 392 + 248 * t;
+  const hy = 572 - 108 * t + clamp(stone.y - CENTRE_Y, -60, 60) * 0.55;
+  const sweepingNow = G.sweeping || stone.team === 'ai';
+  ctx.save();
+  ctx.lineCap = 'round';
+  // Brush trail behind the stone, glowing where the brooms polished.
+  for (const [width, style] of [[26, 'rgba(56,182,255,0.20)'], [13, 'rgba(120,210,255,0.38)'], [5, 'rgba(255,255,255,0.75)']]) {
+    ctx.lineWidth = width; ctx.strokeStyle = style;
+    ctx.beginPath();
+    ctx.moveTo(330, 632);
+    ctx.quadraticCurveTo(hx - 120, hy + 58, hx - 30, hy + 16);
+    ctx.stroke();
+  }
+  if (stone.chips) {
+    // Clean-line ghost: where an unchipped stone would have held.
+    ctx.lineWidth = 4.4; ctx.setLineDash([11, 9]);
+    ctx.strokeStyle = 'rgba(80,98,120,0.95)';
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(858, 322); ctx.stroke();
+    // Chipped line: the hook that is actually happening.
+    for (const [width, style] of [[13, 'rgba(255,122,26,0.20)'], [6, 'rgba(255,122,26,0.55)']]) {
+      ctx.lineWidth = width; ctx.strokeStyle = style; ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.quadraticCurveTo(hx + 150, hy + 34, 792, 404);
+      ctx.stroke();
+    }
+    ctx.lineWidth = 4.6; ctx.setLineDash([11, 9]); ctx.strokeStyle = '#ff7a1a';
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.quadraticCurveTo(hx + 150, hy + 34, 792, 404);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ff7a1a';
+    ctx.beginPath(); ctx.arc(792, 404, 7, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.2; ctx.stroke();
+  }
+  ctx.restore();
+  drawSweeper(ctx, hx - 102, hy - 58, stone.team, G.sweepPhase, sweepingNow);
+  drawSweeper(ctx, hx - 108, hy + 62, stone.team, G.sweepPhase + 0.4, sweepingNow);
+  // Hero stone, drawn large over the plate ice with its chip notches.
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,32,70,0.35)';
+  ctx.beginPath(); ctx.ellipse(hx + 6, hy + 34, 56, 20, 0, 0, 7); ctx.fill();
+  ctx.translate(hx, hy);
+  ctx.scale(2.05, 2.05);
+  drawStone(ctx, { ...stone, x: 0, y: 0, angle: 0.12 });
+  ctx.restore();
+  if (stone.chips) {
+    pillLabel(chipLabel(stone.chips), 952, 152, 'rgba(5,16,40,0.94)', '#ffd76a', 21);
+    pillLabel('CLEAN LINE', 706, 292, 'rgba(70,85,105,0.94)', '#ffffff', 16);
+    pillLabel(`CHIPPED ×${stone.chips} LINE`, hx + 34, hy - 82, '#ff7a1a', '#ffffff', 16);
+  }
 }
 
 // The chip made visible in world space: the stone's real bending line
@@ -594,13 +703,13 @@ function renderMenu() {
   ctx.restore();
   drawPromptBar(ctx, 'MOUSE AIM · HOLD+RELEASE THROW · HOLD TO SWEEP · TAB PICK STONE · BLANK-OR-TAKE HAMMER CALLS');
 }
-function renderFinal(measure) {
+function renderFinal(measure, broadcast = false, shown = []) {
   const you = scoreOf(G.endsYou), ai = scoreOf(G.endsAi);
   const title = G.mode === 'tournament' && G.bracket && G.bracket.champion
     ? '🏆 CHAMPION!' : G.matchWinner === 'you' ? 'YOU WIN!' : G.matchWinner === 'ai' ? `${G.aiName} WINS` : 'TIED MATCH';
   const lines = [
     ...G.stats.summary().map(([k, v]) => `${k}: ${v}`),
-    `CLEAN STONES LEFT: ${G.rackYou.filter((s) => !s.chips).length}/8 · TOTAL CHIPS: ${G.rackYou.reduce((a, s) => a + s.chips, 0)}`,
+    `CLEAN LEFT: ${G.rackYou.filter((s) => !s.chips).length}/8 · CHIPS: ${G.rackYou.reduce((a, s) => a + s.chips, 0)}`,
   ];
   let verdict = 'NO MEASURE NEEDED';
   if (measure && measure.b) {
@@ -614,15 +723,26 @@ function renderFinal(measure) {
     lines, verdict,
   });
   // Caliper read-outs beside the two measured stones, screen-space so the
-  // numbers stay readable over the zoomed house.
+  // numbers stay readable over the zoomed house. In broadcast view the
+  // house-zoom inset carries the caliper arms at true positions and the
+  // cm pills sit beside the plate stones they decided between.
+  if (broadcast) {
+    drawHouseZoomInset(ctx, shown, { x: 998, y: 380, w: 264, h: 224 }, {
+      label: 'HOUSE ZOOM', sub: measure ? `BY ${measure.marginCm} cm` : '',
+      measure,
+    });
+    drawShotCallStrip(ctx, { x: 18, y: 612, w: VIEW.width - 36, h: 36, active: '' });
+  }
   if (measure) {
-    const pa = project(measure.a.stone.x, measure.a.stone.y);
+    const pa = broadcast ? { x: 736, y: 540 } : project(measure.a.stone.x, measure.a.stone.y);
     pillLabel(`${measure.a.stone.team === 'you' ? 'YOU' : G.aiName} · ${measure.aCm} cm`,
-      pa.x - 96, pa.y + 6, measure.a.stone.team === 'you' ? '#d7263d' : '#9a6d05', '#ffffff', 17);
+      broadcast ? pa.x : pa.x - 96, broadcast ? pa.y : pa.y + 6,
+      measure.a.stone.team === 'you' ? '#d7263d' : '#9a6d05', '#ffffff', 17);
     if (measure.b) {
-      const pb = project(measure.b.stone.x, measure.b.stone.y);
+      const pb = broadcast ? { x: 905, y: 575 } : project(measure.b.stone.x, measure.b.stone.y);
       pillLabel(`${measure.b.stone.team === 'you' ? 'YOU' : G.aiName} · ${measure.bCm} cm`,
-        pb.x + 104, pb.y + 2, measure.b.stone.team === 'you' ? '#d7263d' : '#9a6d05', '#ffffff', 17);
+        broadcast ? pb.x : pb.x + 104, broadcast ? pb.y : pb.y + 2,
+        measure.b.stone.team === 'you' ? '#d7263d' : '#9a6d05', '#ffffff', 17);
     }
   }
 }

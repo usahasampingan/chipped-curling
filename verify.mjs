@@ -10,6 +10,8 @@ import { advanceBracket, newTournamentBracket, yourOpponent } from './game/src/t
 import { CHALLENGE_SHOTS } from './game/src/challengeShots.js';
 import { blankOrTake, chipForTakeout, chipLabel, curlMultiplier, isFreeGuard, newStoneRack } from './game/src/chippedStones.js';
 import { stoppingDistance } from './game/src/sweepFriction.js';
+import { activeShotCall, SHOT_CALLS } from './game/src/shotCallStrip.js';
+import { houseZoomLayout } from './game/src/houseZoomInset.js';
 
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
@@ -137,6 +139,26 @@ check('blank-or-take grammar: 1 end to play', (() => {
   const d = blankOrTake({ hammer: true, leader: 'you', points: 1, stonesLeft: 1, end: 7, totalEnds: 8, scoreYou: 5, scoreAi: 4 });
   return d.blank.projected.includes('1 end to play');
 })());
+
+// 10. Broadcast dual view: shot-call strip mapping and house-zoom plot
+// agree with the weights and physics coordinates they display.
+{
+  check('shot-call strip lights sweep while sweeping, draw weight on draw',
+    SHOT_CALLS.length === 5
+    && activeShotCall({ phase: 'sliding', sweeping: true }) === 'sweep'
+    && activeShotCall({ phase: 'aim', power: WEIGHTS.draw }) === 'draw'
+    && activeShotCall({ phase: 'aim', power: WEIGHTS.peel }) === 'peel');
+  const stones = [
+    Object.assign(makeStone('you', HOUSE.x, CENTRE_Y), { thrown: true }),
+    Object.assign(makeStone('ai', HOUSE.x + 300, CENTRE_Y), { thrown: true }),
+  ];
+  const layout = houseZoomLayout(stones, { x: 1002, y: 414, w: 260, h: 190 });
+  check('house-zoom inset plots button stone at centre, guard outside ring',
+    Math.abs(layout.plotted[0].x - layout.cx) < 0.01
+    && layout.plotted[0].inHouse === true
+    && layout.plotted[1].inHouse === false
+    && layout.ringR > 55);
+}
 
 console.log(`\nCHIPPED verify: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
